@@ -96,11 +96,15 @@ svm_cv <- fit_resamples(
   resamples = folds,
   # Evaluation metrics (positive class = 1 / addicted):
   #   accuracy     - Overall proportion of correct predictions
-  #   precision    - Precision: proportion of predicted addicted users (1) who are actually addicted
+  #   bal_accuracy - Balanced accuracy: average of recall and specificity (handles class imbalance)
+  #   precision    - Precision (PPV): proportion of predicted addicted users (1) who are actually addicted
+  #   npv          - Negative predictive value: proportion of predicted non-addicted users (0) who are truly 0
   #   recall       - Recall (sensitivity): proportion of actual addicted users (1) correctly predicted as addicted
   #   spec         - Specificity: proportion of actual non-addicted users (0) correctly predicted as not addicted
   #   f_meas       - F1 score: harmonic mean of precision and recall
-  metrics = metric_set(accuracy, precision, recall, spec, f_meas),
+  #   mcc          - Matthews correlation coefficient: balanced summary metric for imbalanced binary classes
+  #   kap          - Cohen's Kappa: agreement above what is expected by random chance
+  metrics = metric_set(accuracy, bal_accuracy, precision, npv, recall, spec, f_meas, mcc, kap),
   control = control_resamples(save_pred = TRUE)
 )
 
@@ -196,11 +200,15 @@ ggsave(
 
 # Named lookup vector to turn yardstick metric IDs into clean plot labels
 metric_labels <- c(
-  accuracy  = "Accuracy",
-  precision = "Precision",
-  recall    = "Recall (Sensitivity)",
-  spec      = "Specificity",
-  f_meas    = "F1 Score"
+  accuracy     = "Accuracy",
+  bal_accuracy = "Balanced Accuracy",
+  precision    = "Precision (PPV)",
+  npv          = "NPV",
+  recall       = "Recall (Sensitivity)",
+  spec         = "Specificity",
+  f_meas       = "F1 Score",
+  mcc          = "MCC",
+  kap          = "Cohen's Kappa"
 )
 
 # Summarize mean and standard error for each metric across the 5 CV folds,
@@ -245,7 +253,7 @@ svm_metrics_plot
 ggsave(
   filename = file.path(fig_dir, "03_cv_metrics_summary.png"),
   plot = svm_metrics_plot,
-  width = 8,
+  width = 10,
   height = 5.5,
   dpi = 300,
   bg = "white"
@@ -399,6 +407,125 @@ ggsave(
   filename = file.path(fig_dir, "07_test_prediction_distribution.png"),
   plot = svm_test_dist_plot,
   width = 7,
+  height = 5.5,
+  dpi = 300,
+  bg = "white"
+)
+
+# Extract signed Linear SVM decision values (distance from separating hyperplane)
+# from the underlying LiblineaR engine so we can build ROC, PR, and margin visuals
+svm_engine <- extract_fit_engine(svm_fit)
+x_mat <- cor_data |>
+  select(-addicted_label) |>
+  as.matrix()
+dv_raw <- predict(svm_engine, newx = x_mat, decisionValues = TRUE)$decisionValues
+
+# Ensure positive decision scores always correspond to class "1" (addicted)
+svm_scores <- if ("1" %in% colnames(dv_raw)) {
+  as.numeric(dv_raw[, "1"])
+} else if (svm_engine$ClassNames[1] == "1") {
+  as.numeric(dv_raw[, 1])
+} else {
+  -as.numeric(dv_raw[, 1])
+}
+
+# Compute exact ROC & Precision-Recall curves and AUCs from sorted decision scores,
+# then downsample to 500 points so ggplot renders crisply and quickly
+y_true <- as.integer(cor_data$addicted_label == 1)
+ord <- order(svm_scores, decreasing = TRUE)
+y_ord <- y_true[ord]
+tp_cum <- cumsum(y_ord == 1L)
+fp_cum <- cumsum(y_ord == 0L)
+n_pos <- sum(y_ord == 1L)
+n_neg <- sum(y_ord == 0L)
+
+tpr <- c(0, tp_cum / n_pos)
+fpr <- c(0, fp_cum / n_neg)
+svm_roc_auc <- sum(diff(fpr) * (head(tpr, -1) + tail(tpr, -1)) / 2)
+
+pr_recall <- tp_cum / n_pos
+pr_precision <- tp_cum / seq_along(y_ord)
+svm_pr_auc <- sum(diff(c(0, pr_recall)) * pr_precision)
+
+keep_roc <- unique(round(seq(1, length(fpr), length.out = min(500, length(fpr)))))
+keep_pr <- unique(round(seq(1, length(pr_recall), length.out = min(500, length(pr_recall)))))
+
+svm_roc_df <- tibble(fpr = fpr[keep_roc], tpr = tpr[keep_roc])
+svm_pr_df <- tibble(recall = pr_recall[keep_pr], precision = pr_precision[keep_pr])
+
+# ROC curve visual (Linear SVM decision scores)
+svm_roc_plot <- ggplot(svm_roc_df, aes(x = fpr, y = tpr)) +
+  geom_line(color = "#2C7FB8", linewidth = 1) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "gray50") +
+  coord_equal() +
+  labs(
+    title = "ROC Curve - Linear SVM (Decision Scores)",
+    subtitle = sprintf("ROC AUC = %.4f", svm_roc_auc),
+    x = "False Positive Rate (1 - Specificity)",
+    y = "True Positive Rate (Sensitivity)"
+  ) +
+  theme_minimal(base_size = 11)
+
+svm_roc_plot
+ggsave(
+  filename = file.path(fig_dir, "08_roc_curve.png"),
+  plot = svm_roc_plot,
+  width = 6.5,
+  height = 6,
+  dpi = 300,
+  bg = "white"
+)
+
+# Precision-Recall curve visual (baseline dashed line = positive class prevalence)
+pos_rate <- mean(y_true)
+svm_pr_plot <- ggplot(svm_pr_df, aes(x = recall, y = precision)) +
+  geom_line(color = "#2C7FB8", linewidth = 1) +
+  geom_hline(yintercept = pos_rate, linetype = "dashed", color = "gray50") +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(
+    title = "Precision-Recall Curve - Linear SVM (Decision Scores)",
+    subtitle = sprintf("PR AUC = %.4f (dashed baseline = %.1f%% positive rate)", svm_pr_auc, pos_rate * 100),
+    x = "Recall (Sensitivity)",
+    y = "Precision (PPV)"
+  ) +
+  theme_minimal(base_size = 11)
+
+svm_pr_plot
+ggsave(
+  filename = file.path(fig_dir, "09_pr_curve.png"),
+  plot = svm_pr_plot,
+  width = 7,
+  height = 5.5,
+  dpi = 300,
+  bg = "white"
+)
+
+# Signed decision score density by actual class (shows separation around the 0 hyperplane)
+svm_score_df <- tibble(
+  score = svm_scores,
+  actual_class = if_else(y_true == 1L, "Addicted (1)", "Not Addicted (0)")
+)
+
+svm_margin_plot <- ggplot(svm_score_df, aes(x = score, fill = actual_class, color = actual_class)) +
+  geom_density(alpha = 0.35, linewidth = 0.8) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "black", linewidth = 0.7) +
+  scale_fill_manual(values = c("Addicted (1)" = "#B2182B", "Not Addicted (0)" = "#2166AC")) +
+  scale_color_manual(values = c("Addicted (1)" = "#B2182B", "Not Addicted (0)" = "#2166AC")) +
+  labs(
+    title = "Linear SVM Decision Score Distribution by Actual Class",
+    subtitle = "Dashed line at 0 marks the SVM decision boundary (> 0 predicts Addicted)",
+    x = "Signed Decision Score (Distance from Hyperplane)",
+    y = "Density",
+    fill = "Actual Class",
+    color = "Actual Class"
+  ) +
+  theme_minimal(base_size = 11)
+
+svm_margin_plot
+ggsave(
+  filename = file.path(fig_dir, "10_decision_score_distribution.png"),
+  plot = svm_margin_plot,
+  width = 8.5,
   height = 5.5,
   dpi = 300,
   bg = "white"
