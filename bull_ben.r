@@ -171,6 +171,51 @@ ggsave(
   bg = "white"
 )
 
+# Compute Naive Bayes evaluation metrics (positive class = "1") from the 80/20 test predictions
+nb_tp <- as.numeric(sum(test$addicted_label == "1" & test_predictions == "1"))
+nb_tn <- as.numeric(sum(test$addicted_label == "0" & test_predictions == "0"))
+nb_fp <- as.numeric(sum(test$addicted_label == "0" & test_predictions == "1"))
+nb_fn <- as.numeric(sum(test$addicted_label == "1" & test_predictions == "0"))
+
+nb_precision <- nb_tp / (nb_tp + nb_fp)
+nb_recall <- nb_tp / (nb_tp + nb_fn)
+
+nb_metrics <- tibble(
+  metric = c("Accuracy", "Precision", "Recall (Sensitivity)", "Specificity", "F1 Score"),
+  value = c(
+    (nb_tp + nb_tn) / (nb_tp + nb_tn + nb_fp + nb_fn),
+    nb_precision,
+    nb_recall,
+    nb_tn / (nb_tn + nb_fp),
+    2 * nb_precision * nb_recall / (nb_precision + nb_recall)
+  )
+) |>
+  mutate(metric = factor(metric, levels = metric))
+
+nb_metrics
+
+nb_metrics_plot <- ggplot(nb_metrics, aes(x = metric, y = value)) +
+  geom_col(fill = "#2C7FB8", width = 0.65) +
+  geom_text(aes(label = sprintf("%.3f", value)), vjust = -0.6, size = 3.8, fontface = "bold") +
+  scale_y_continuous(limits = c(0, 1.08), labels = scales::percent_format(accuracy = 1)) +
+  labs(
+    title = "Naive Bayes Performance Metrics (80/20 Test Set)",
+    x = NULL,
+    y = "Score"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+
+nb_metrics_plot
+ggsave(
+  filename = file.path(nb_fig_dir, "04_performance_metrics.png"),
+  plot = nb_metrics_plot,
+  width = 8,
+  height = 5.5,
+  dpi = 300,
+  bg = "white"
+)
+
 # Convert character columns to factors (required by ranger) and drop id so it isn't used as a predictor
 rf_train <- train |>
   select(-id) |>
