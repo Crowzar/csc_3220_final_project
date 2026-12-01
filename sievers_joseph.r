@@ -263,3 +263,139 @@ ggsave(
   dpi = 300,
   bg = "white"
 )
+
+# Map yardstick metric names to readable labels for plotting
+metric_labels <- c(
+  accuracy  = "Accuracy",
+  precision = "Precision",
+  sens      = "Recall (Sensitivity)",
+  spec      = "Specificity",
+  f_meas    = "F1 Score",
+  roc_auc   = "ROC AUC"
+)
+
+# Bar chart of 5-fold CV performance metrics with +/- 1 SE error bars
+cv_metrics_summary <- collect_metrics(tree_cv) |>
+  mutate(
+    metric_label = factor(
+      metric_labels[.metric],
+      levels = unname(metric_labels)
+    )
+  )
+
+metrics_plot <- ggplot(cv_metrics_summary, aes(x = metric_label, y = mean)) +
+  geom_col(fill = "#2C7FB8", width = 0.65) +
+  geom_errorbar(
+    aes(ymin = pmax(0, mean - std_err), ymax = pmin(1, mean + std_err)),
+    width = 0.2,
+    linewidth = 0.6
+  ) +
+  geom_text(
+    aes(label = sprintf("%.3f", mean)),
+    vjust = -0.8,
+    size = 3.8,
+    fontface = "bold"
+  ) +
+  scale_y_continuous(limits = c(0, 1.08), labels = scales::percent_format(accuracy = 1)) +
+  labs(
+    title = "Classification Tree Performance Metrics (5-Fold CV)",
+    subtitle = "Bars show mean across 5 folds; error bars show +/- 1 SE",
+    x = NULL,
+    y = "Score"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+
+ggsave(
+  filename = file.path(fig_dir, "06_cv_metrics_summary.png"),
+  plot = metrics_plot,
+  width = 8.5,
+  height = 5.5,
+  dpi = 300,
+  bg = "white"
+)
+
+# Line plot of each metric across individual folds to show cross-validation stability
+cv_metrics_by_fold <- collect_metrics(tree_cv, summarize = FALSE) |>
+  mutate(
+    metric_label = factor(
+      metric_labels[.metric],
+      levels = unname(metric_labels)
+    )
+  )
+
+folds_plot <- ggplot(
+  cv_metrics_by_fold,
+  aes(x = id, y = .estimate, color = metric_label, group = metric_label)
+) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2.5) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(
+    title = "Classification Tree Metric Stability Across 5 CV Folds",
+    x = "Cross-Validation Fold",
+    y = "Score",
+    color = "Metric"
+  ) +
+  theme_minimal(base_size = 11)
+
+ggsave(
+  filename = file.path(fig_dir, "07_cv_metrics_by_fold.png"),
+  plot = folds_plot,
+  width = 8.5,
+  height = 5.5,
+  dpi = 300,
+  bg = "white"
+)
+
+# Out-of-fold Precision-Recall curve showing the precision vs. recall trade-off
+pr_plot <- pr_curve(cv_preds, truth = addicted_label, .pred_1) |>
+  autoplot() +
+  labs(title = "Precision-Recall Curve - Classification Tree (5-Fold CV)")
+
+ggsave(
+  filename = file.path(fig_dir, "08_pr_curve.png"),
+  plot = pr_plot,
+  width = 7,
+  height = 5.5,
+  dpi = 300,
+  bg = "white"
+)
+
+# Predicted class distribution on the unlabeled test set
+test_pred_summary <- test_preds |>
+  count(.pred_class) |>
+  mutate(
+    pct = n / sum(n),
+    label = sprintf("%s (%.1f%%)", scales::comma(n), pct * 100),
+    class_label = if_else(.pred_class == "1", "Addicted (1)", "Not Addicted (0)")
+  )
+
+test_dist_plot <- ggplot(
+  test_pred_summary,
+  aes(x = class_label, y = n, fill = class_label)
+) +
+  geom_col(width = 0.55, show.legend = FALSE) +
+  geom_text(aes(label = label), vjust = -0.5, size = 3.8, fontface = "bold") +
+  scale_y_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0, 0.12))
+  ) +
+  scale_fill_manual(
+    values = c("Addicted (1)" = "#B2182B", "Not Addicted (0)" = "#2166AC")
+  ) +
+  labs(
+    title = "Predicted Class Distribution on Unlabeled Test Data (Classification Tree)",
+    x = "Predicted Class",
+    y = "Number of Observations"
+  ) +
+  theme_minimal(base_size = 11)
+
+ggsave(
+  filename = file.path(fig_dir, "09_test_prediction_distribution.png"),
+  plot = test_dist_plot,
+  width = 7,
+  height = 5.5,
+  dpi = 300,
+  bg = "white"
+)
